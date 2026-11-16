@@ -15,7 +15,7 @@ Javaのマルチスレッドと並行処理について学習します。
 - [x] 生産者・消費者問題2
 - [x] CAS - 同期処理とアトミック操作
 - [x] 並行処理コレクション
-- [ ] スレッドプールとExecutorフレームワーク1
+- [x] スレッドプールとExecutorフレームワーク1
 - [ ] スレッドプールとExecutorフレームワーク2
 
 ---
@@ -6045,3 +6045,446 @@ System.out.println(counts.get("java")); // 1
 - [Java公式API - Collections](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Collections.html)
 - [Java公式API - java.util.concurrent](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/package-summary.html)
 - [Java公式API - CopyOnWriteArrayList](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/CopyOnWriteArrayList.html)
+
+
+## 12. スレッドプールとExecutorフレームワーク1
+
+### スレッドを直接使用したときの問題点
+
+- `new Thread(task).start()`は、実行するタスクごとにスレッドを生成する基本的な方法
+- 多数のタスクを処理する場合、スレッド生成と終了を繰り返すため、管理コストが増える
+- スレッドを大量に生成すると、スタック領域やスケジューリングの負荷が大きくなる可能性がある
+- 同時に動くスレッド数を制御しにくく、負荷が高いとシステム全体の応答性が下がる場合がある
+- `Thread`の開始・終了待ち・例外処理・結果の受け渡しを開発者が個別に管理する必要がある
+- 同じ種類のタスクを繰り返し実行する場合、スレッドを再利用する仕組みが有効
+
+### スレッドプール（Thread Pool）
+
+スレッドプールは、あらかじめ用意したスレッドを複数のタスクで再利用する仕組み。
+
+```text
+メインスレッド
+    |
+    | タスクを登録（submit / execute）
+    v
+ExecutorService
+    |
+    v
+タスク待ちキュー
+    |
+    +----> ワーカースレッド1 ----> タスクAを実行
+    |
+    +----> ワーカースレッド2 ----> タスクBを実行
+    |
+    +----> キューで待機中のタスクC
+
+空いたワーカースレッドが次のタスクを取り出して実行
+```
+
+- タスクは「何を実行するか」、ワーカースレッドは「どのスレッドで実行するか」を担当する
+- ワーカースレッドはタスクの終了後も再利用される
+- プールの種類と設定によって、同時実行数や待ち行列の動作が変わる
+- `newFixedThreadPool(n)`では、同時にタスクを実行するスレッド数は最大`n`個になる
+- すべてのワーカースレッドが使用中なら、追加のタスクは待ちキューに入る
+- `newFixedThreadPool(n)`の待ちキューは基本的に無制限なので、タスク投入量が処理量を大幅に上回る設計には注意する
+
+### Executorフレームワークの主な構成
+
+| 要素 | 役割 |
+| --- | --- |
+| `Executor` | タスクを実行するための基本インターフェース。`execute()`を定義する |
+| `ExecutorService` | タスクの登録、`Future`の取得、終了制御などを提供する |
+| `Executors` | 標準的な`ExecutorService`などを生成するファクトリクラス |
+| `Runnable` | 戻り値を持たないタスクを定義する |
+| `Callable<T>` | 型`T`の結果を返すタスクを定義する |
+| `Future<T>` | 非同期タスクの完了確認・結果取得・キャンセルを行う |
+
+### ExecutorServiceを利用したタスク実行
+
+```java
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class ExecutorBasicMain {
+    public static void main(String[] args) {
+        ExecutorService es = Executors.newFixedThreadPool(2);
+
+        try {
+            es.execute(() -> {
+                System.out.println(Thread.currentThread().getName() + " : 作業A");
+            });
+            es.execute(() -> {
+                System.out.println(Thread.currentThread().getName() + " : 作業B");
+            });
+            es.execute(() -> {
+                System.out.println(Thread.currentThread().getName() + " : 作業C");
+            });
+        } finally {
+            es.shutdown();
+        }
+    }
+}
+```
+
+- `newFixedThreadPool(2)`で最大2つのワーカースレッドを使用するプールを生成する
+- `execute()`で`Runnable`を登録する（戻り値は`void`）
+- A・B・Cがすべて実行されるが、出力順序は保証されない
+- `shutdown()`は新規タスクの受付を停止し、登録済みタスクを処理してから終了する
+- **`shutdown()`そのものは、すべてのタスク終了まで呼び出し元を待機させない**
+
+### Runnableの不便な点とCallable<T>
+
+`Runnable.run()`の戻り値は`void`であり、`run()`の宣言にはチェック例外を追加できない。
+
+一方、`Callable<T>.call()`は結果を返すことができ、`Exception`を送出できる。
+
+| 比較 | `Runnable` | `Callable<T>` |
+| --- | --- | --- |
+| 実行メソッド | `run()` | `call()` |
+| 戻り値 | `void` | `T` |
+| チェック例外の宣言 | `run()`に追加不可 | `call()`が`throws Exception`を宣言 |
+| `submit()`の結果 | 通常は`Future<?>`、`get()`は`null` | `Future<T>`、`get()`は計算結果 |
+
+```java
+import java.util.concurrent.Callable;
+
+Callable<Integer> task = () -> {
+    Thread.sleep(1000);
+    return 10 + 20;
+};
+```
+
+- `Callable`はタスクの処理内容を定義するだけで、スレッドを自分で生成しない
+- `ExecutorService.submit(task)`に渡すことで非同期処理として実行できる
+
+### Future1 - 非同期処理の結果
+
+`Future<T>`は、まだ完了していないタスクの「将来の結果」を扱うインターフェース。
+
+```java
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+public class FutureBasicMain {
+    public static void main(String[] args) throws Exception {
+        try (ExecutorService es = Executors.newFixedThreadPool(2)) {
+            Future<Integer> future = es.submit(() -> {
+                Thread.sleep(1000);
+                return 100;
+            });
+
+            System.out.println("タスク登録完了");
+            System.out.println("結果: " + future.get());
+        }
+    }
+}
+```
+
+- `submit()`は、タスクが完了するのを待たず、原則として`Future`をすぐに返す
+- 返された時点では、タスクが実行中の場合もキューで待機中の場合もある
+- `Future`を受け取ることと、計算結果を受け取ることは異なる
+- `future.get()`は、完了していない場合に呼び出し元スレッドを待機させる
+- `ExecutorService.close()`はJava 19以降で利用でき、`try-with-resources`を使うと終了時にタスクの完了を待つ
+
+### Future2 - get()のブロッキングと処理の流れ
+
+```text
+mainスレッド                         ワーカースレッド
+    |                                    |
+    | submit(task)                       |
+    |----------------------------------->| タスク実行
+    |<---- Futureを受け取る              |
+    |                                    | 処理中
+    | 別の処理を実行可能                 |
+    |                                    |
+    | future.get()                       |
+    | ---- 結果が未完成なら待機 -------- |
+    |                                    | タスク完了
+    |<------------- 結果 ----------------|
+    | 次の処理を実行                     |
+```
+
+- **即時返却**は`submit()`が`Future`を返す動作のこと。タスクの即時完了を意味しない
+- **ブロッキング**は、必要な結果が用意されるまで呼び出し元の処理が待機すること
+- タスクがすでに完了していれば、`get()`は通常、結果を待たずに返す
+- `get()`はタスクを開始するメソッドではなく、登録済みタスクの結果を取得するメソッド
+- `get()`の待機中に呼び出し元スレッドが割り込まれると`InterruptedException`が発生する
+
+### Future3 - 状態確認とタイムアウト
+
+| メソッド | 役割 |
+| --- | --- |
+| `get()` | 完了まで必要に応じて待機し、結果を取得 |
+| `get(timeout, unit)` | 最大待機時間を指定して結果を取得 |
+| `isDone()` | 正常完了・例外終了・キャンセルを含む完了状態を確認 |
+| `isCancelled()` | キャンセルされたか確認 |
+| `cancel(boolean)` | キャンセルを試みる |
+
+```java
+import java.util.concurrent.*;
+
+public class FutureTimeoutMain {
+    public static void main(String[] args) throws Exception {
+        try (ExecutorService es = Executors.newFixedThreadPool(1)) {
+            Future<String> future = es.submit(() -> {
+                Thread.sleep(2000);
+                return "完了";
+            });
+
+            System.out.println("終了済み? " + future.isDone());
+            try {
+                System.out.println(future.get(500, TimeUnit.MILLISECONDS));
+            } catch (TimeoutException e) {
+                System.out.println("結果の待機がタイムアウト");
+            }
+            System.out.println("最終結果: " + future.get());
+        }
+    }
+}
+```
+
+- タイムアウトは**`get()`による待機の終了**であり、実行中のタスクを自動キャンセルするわけではない
+- タスクはバックグラウンドで処理を継続する場合がある
+- `isDone()`が`true`でも成功したとは限らず、例外やキャンセルで完了した可能性がある
+- `isDone()`の結果はその瞬間の状態であり、完了待機の代わりに繰り返し確認する設計は避ける
+
+### Future4 - Futureを使用する理由
+
+- タスクの実行と、結果を利用するタイミングを分離できる
+- 呼び出し元が結果を待たずに、他の仕事を先に進められる
+- 結果を受け取るための共有フィールドや独自の`wait()`・`notify()`を自作しなくて済む
+- 結果取得・例外・キャンセルを共通のAPIで扱える
+- `Future.get()`を正常に終えて結果を受け取ると、タスク内の処理結果に対するメモリ可視性も保証される
+- `Thread.join()`はスレッドの終了を待つが、`Future.get()`はタスクの完了待機と結果取得を組み合わせる
+
+**重要**: 非同期処理として登録した直後に毎回`get()`すると、呼び出し元が順番に待ち続けるため、並行処理の効果を活かせないことがある。
+
+### Future5 - 全体の整理
+
+```text
+Callable<T> / Runnable
+      |
+      | submit()
+      v
+ExecutorService ----------> Future<T>
+      |                          |
+      | ワーカーがタスクを実行      | get(), isDone(), cancel()
+      v                          |
+  タスクが完了 -------------------> 結果・状態を確認
+```
+
+- `Runnable`と`Callable`は処理を定義する
+- `ExecutorService`はタスクを受け付けてワーカースレッドで実行する
+- `Future`は実行状況と結果を扱う
+- `submit()`で受け取った`Future`は、処理が終わっていなくても利用可能
+- `Future.get()`の待機は、タスク自体の実行時間と同じとは限らない
+
+### Future6 - タスクのキャンセル
+
+```java
+import java.util.concurrent.*;
+
+public class FutureCancelMain {
+    public static void main(String[] args) throws Exception {
+        try (ExecutorService es = Executors.newFixedThreadPool(1)) {
+            Future<String> future = es.submit(() -> {
+                try {
+                    Thread.sleep(5000);
+                    return "正常終了";
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    System.out.println("割り込みを受けて終了処理");
+                    return "中断";
+                }
+            });
+
+            Thread.sleep(100);
+            future.cancel(true);
+            System.out.println("cancelled = " + future.isCancelled());
+            System.out.println("done = " + future.isDone());
+
+            try {
+                System.out.println(future.get());
+            } catch (CancellationException e) {
+                System.out.println("キャンセル済みのため結果を取得できない");
+            }
+        }
+    }
+}
+```
+
+- `cancel(false)`は、実行中のタスクに割り込みを要求しない
+- `cancel(true)`は、すでに実行中なら担当スレッドへの割り込みを試みる
+- **キャンセルは強制終了ではない**。タスクが割り込みに応答しないと処理が続くこともある
+- キャンセルに成功した`Future`では`get()`が`CancellationException`をスローする
+- `isDone()`と`isCancelled()`が共に`true`でも、タスクの処理本体が物理的に停止したとは限らない
+- 実行タイミングによっては、`cancel()`前にタスクが完了しており、キャンセルできない場合もある
+
+### Future7 - 例外処理
+
+```java
+import java.util.concurrent.*;
+
+public class FutureExceptionMain {
+    public static void main(String[] args) throws InterruptedException {
+        try (ExecutorService es = Executors.newFixedThreadPool(1)) {
+            Future<Integer> future = es.submit(() -> {
+                throw new IllegalStateException("タスク内でエラー発生");
+            });
+
+            try {
+                future.get();
+            } catch (ExecutionException e) {
+                System.out.println("原因: " + e.getCause());
+            }
+        }
+    }
+}
+```
+
+- `submit()`で登録したタスクが例外を送出すると、その失敗は`Future`を介して確認できる
+- `get()`を呼び出すと、タスクの例外は`ExecutionException`に包まれて通知される
+- `getCause()`で元の例外を確認できる
+- `submit()`時点でタスクの実行エラーがそのまま呼び出し元に投げられるわけではない
+- `get()`を呼ばないままでは、タスクの失敗を見落とす可能性がある
+
+| 例外 | 発生する主な場面 |
+| --- | --- |
+| `InterruptedException` | `get()`で待機中のスレッドが割り込まれた |
+| `ExecutionException` | タスクの処理中に例外が発生した |
+| `CancellationException` | キャンセル済みの`Future`で`get()`した |
+| `TimeoutException` | 時間指定の`get()`が期限内に完了しなかった |
+
+### ExecutorService - 複数タスクの一括処理
+
+`invokeAll()`と`invokeAny()`は、複数の`Callable`タスクをまとめて実行するAPI。
+
+| メソッド | 主な動作 | 戻り値 |
+| --- | --- | --- |
+| `invokeAll(tasks)` | すべてのタスクが完了するまで待つ | `List<Future<T>>` |
+| `invokeAny(tasks)` | 正常終了したいずれか一つの結果を得るまで待つ | `T` |
+
+```java
+import java.util.List;
+import java.util.concurrent.*;
+
+public class ExecutorBulkMain {
+    public static void main(String[] args) throws Exception {
+        try (ExecutorService es = Executors.newFixedThreadPool(3)) {
+            List<Callable<Integer>> tasks = List.of(
+                    () -> { Thread.sleep(300); return 10; },
+                    () -> { Thread.sleep(100); return 20; },
+                    () -> { Thread.sleep(200); return 30; }
+            );
+
+            List<Future<Integer>> futures = es.invokeAll(tasks);
+            for (Future<Integer> future : futures) {
+                System.out.println("結果: " + future.get());
+            }
+
+            Integer firstSuccess = es.invokeAny(tasks);
+            System.out.println("正常終了した一つの結果: " + firstSuccess);
+        }
+    }
+}
+```
+
+- `invokeAll()`が返す`Future`リストは、渡したタスクの並び順に対応する（終了順ではない）
+- `invokeAll()`はタスクが例外で終了した場合も含め、各タスクが完了すると戻る。結果取得時に`ExecutionException`となる場合がある
+- `invokeAny()`が返す値は、**最初に正常完了したタスクの結果**。投入順の先頭の結果とは限らない
+- `invokeAny()`は結果が得られた後、完了していない他のタスクにキャンセルを試みる
+- すべてのタスクが失敗した場合、`invokeAny()`は`ExecutionException`をスローする
+- どちらにも時間指定のオーバーロードがある。時間制限の意味とキャンセルの扱いに注意する
+
+### 問題と解決 - 並行処理を有効に使う
+
+**改善前：タスク登録直後に毎回get()する**
+
+```java
+for (int i = 0; i < 3; i++) {
+    Future<Integer> future = es.submit(() -> {
+        Thread.sleep(1000);
+        return 100;
+    });
+    System.out.println(future.get()); // 毎回ここで待機
+}
+```
+
+- 1つ目の処理が終わるまで2つ目を登録しないため、実質的に逐次処理になる
+
+**改善後：先にすべてのタスクを登録する**
+
+```java
+List<Future<Integer>> futures = new ArrayList<>();
+for (int i = 0; i < 3; i++) {
+    futures.add(es.submit(() -> {
+        Thread.sleep(1000);
+        return 100;
+    }));
+}
+for (Future<Integer> future : futures) {
+    System.out.println(future.get());
+}
+```
+
+- 最初に3つのタスクを登録するため、スレッドプールのワーカー数が十分なら並行して実行できる
+- `get()`を呼ぶ順番と、タスクの完了順序は別である
+- 上記2つのコード片は、`es`が既に宣言されており、`List`と`ArrayList`をインポートしている前提の比較用抜粋
+
+### スレッドプールの終了処理
+
+| メソッド | 動作 | 待機するか |
+| --- | --- | --- |
+| `shutdown()` | 新規受付を停止し、登録済みタスクは処理する | 呼び出し自体は待たない |
+| `shutdownNow()` | 待機タスクの開始を止め、実行中タスクの中断を試みる | 呼び出し自体は待たない |
+| `awaitTermination(timeout, unit)` | 終了要求後、すべてのタスクとワーカーが終了するまで指定時間内で待つ | 待機する |
+| `close()` | 正常な終了を開始し、基本的に終了まで待つ | 待機する |
+
+- `ExecutorService`は使い終わったら終了処理を行う
+- `shutdown()`後は新しいタスクの登録が拒否される
+- `shutdownNow()`は割り込みに応答しないタスクを必ず停止できるわけではない
+- `awaitTermination()`の戻り値が`false`なら、指定時間内に終了していない
+- `try-with-resources`による終了待機は便利だが、長時間実行タスクを投入すると`close()`でも長く待つ場合がある
+
+### よく混同しやすいポイント
+
+- **`submit()`と`get()`**: 前者はタスク登録と`Future`の即時返却、後者は結果の取得（必要ならブロッキング）
+- **`Future`と結果そのもの**: `Future<Integer>`は`Integer`の値ではなく、将来の値を取得するための窓口
+- **`isDone()`と成功**: 完了には例外終了とキャンセルも含む
+- **`get(timeout)`とキャンセル**: タイムアウトだけでは処理は停止しない
+- **`cancel(true)`と強制終了**: 割り込みを試みるだけで、確実な停止を意味しない
+- **`shutdown()`と終了完了待ち**: 新規受付停止の要求であり、それ自体は待機しない
+- **`invokeAll()`と`invokeAny()`**: 全タスクの完了待ちか、正常終了した一つの結果を待つかの違い
+
+### 理解度確認（ノートを見ずに説明する）
+
+1. `Thread`をタスクごとに生成することの問題点を2つ説明できるか。
+2. `Executor`、`ExecutorService`、`Executors`の役割を区別できるか。
+3. `submit()`が「即時返却」するのは何か。`get()`は必ずブロッキングするか。
+4. `Runnable`と`Callable<T>`の戻り値・例外の違いを説明できるか。
+5. `Future.isDone()`が`true`でも`get()`が失敗する例を2つ挙げられるか。
+6. `cancel(true)`でタスクが終了しないケースを説明できるか。
+7. `ExecutionException.getCause()`で確認できるものは何か。
+8. `invokeAll()`と`invokeAny()`の戻り値と待機条件の違いを説明できるか。
+9. `shutdown()`だけではタスクの実行完了を確認できない理由を説明できるか。
+10. 3つのタスクを並行して処理したいとき、`submit()`と`get()`をどの順番で呼ぶべきか。
+
+### スレッドプールとExecutorフレームワーク1のまとめ
+
+- スレッドプールはワーカースレッドを再利用し、スレッドの生成・管理コストを抑える
+- `ExecutorService`はタスクの投入・非同期実行・結果管理・終了処理を担当する
+- `Runnable`は戻り値なし、`Callable<T>`は型`T`の戻り値とチェック例外を扱える
+- `submit()`は基本的にすぐ`Future`を返し、タスク終了まで待機しない
+- `Future.get()`は結果が未完成ならブロッキングし、完了後に結果を取得する
+- `Future`では完了確認・タイムアウト・キャンセル・例外処理を扱うことができる
+- キャンセルでは割り込みが使われることがあるが、強制停止は保証されない
+- `invokeAll()`と`invokeAny()`で複数タスクの完了待ちと結果取得をまとめて行える
+- 複数タスクは先に登録してから結果を受け取ることで、並行処理の利点を活かしやすい
+- `ExecutorService`は利用後に適切に終了させる
+
+**参考資料**
+
+- [Java公式API - ExecutorService（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/ExecutorService.html)
+- [Java公式API - Executors（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/Executors.html)
+- [Java公式API - Future（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/Future.html)
