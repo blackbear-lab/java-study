@@ -1,4 +1,4 @@
-package thread.executor.puture;
+package thread.executor.future;
 
 import java.util.Random;
 import java.util.concurrent.*;
@@ -6,20 +6,13 @@ import java.util.concurrent.*;
 import static util.MyLogger.log;
 import static util.ThreadUtils.sleep;
 
-public class CallableMainV2 {
+public class CallableMainV1 {
 
     public static void main(String[] args) throws ExecutionException, InterruptedException {
         ExecutorService es = Executors.newFixedThreadPool(1);
-        log("submit() 呼出");
         Future<Integer> future = es.submit(new MyCallable());
-        log("future即時返却, future = " + future);
-
-        log("future.get() [ブロッキング] メソッド呼出開始 -> mainスレッド WAITING");
         Integer result = future.get();
-        log("future.get() [ブロッキング] メソッド呼出完了 -> mainスレッド RUNNABLE");
-
         log("result value = " + result);
-        log("future 完了, future = " + future);
         es.close();
     }
 

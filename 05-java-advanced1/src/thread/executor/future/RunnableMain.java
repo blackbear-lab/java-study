@@ -1,4 +1,4 @@
-package thread.executor.puture;
+package thread.executor.future;
 
 import java.util.Random;
 

@@ -1,4 +1,4 @@
-package thread.executor.puture;
+package thread.executor.future;
 
 import thread.executor.CallableTask;
 
@@ -10,7 +10,7 @@ import java.util.concurrent.Future;
 
 import static util.MyLogger.log;
 
-public class InvokeAnyMain {
+public class InvokeAllMain {
     public static void main(String[] args) throws InterruptedException, ExecutionException {
         ExecutorService es = Executors.newFixedThreadPool(10);
 
@@ -21,8 +21,11 @@ public class InvokeAnyMain {
         List<CallableTask> tasks = List.of(task1, task2, task3);
 
 
-        Integer value = es.invokeAny(tasks);
-        log("value = " + value);
+        List<Future<Integer>> futures = es.invokeAll(tasks);
+        for (Future<Integer> future : futures) {
+            Integer value = future.get();
+            log("value = " + value);
+        }
         es.close();
     }
 }
