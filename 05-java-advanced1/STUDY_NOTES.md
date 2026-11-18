@@ -16,7 +16,7 @@ Javaのマルチスレッドと並行処理について学習します。
 - [x] CAS - 同期処理とアトミック操作
 - [x] 並行処理コレクション
 - [x] スレッドプールとExecutorフレームワーク1
-- [ ] スレッドプールとExecutorフレームワーク2
+- [x] スレッドプールとExecutorフレームワーク2
 
 ---
 
@@ -6488,3 +6488,109 @@ for (Future<Integer> future : futures) {
 - [Java公式API - ExecutorService（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/ExecutorService.html)
 - [Java公式API - Executors（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/Executors.html)
 - [Java公式API - Future（Java 26）](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/concurrent/Future.html)
+
+---
+
+## 13. スレッドプールとExecutorフレームワーク2
+
+### ExecutorServiceを段階的に終了する
+
+たとえば、2件のタスクを実行中で、3件がキューで待機しているとする。
+この時点で`shutdown()`を呼ぶと、新しいタスクの受付は止まる。すでに受け付けた5件は引き続き処理されるため、呼び出し元が終了完了を確認したい場合は`awaitTermination()`を使う。
+
+```java
+static void shutdownGracefully(ExecutorService executor) {
+    executor.shutdown();
+
+    try {
+        if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            List<Runnable> pendingTasks = executor.shutdownNow();
+            System.out.println("未開始のタスク数 = " + pendingTasks.size());
+
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                System.out.println("終了待機時間を超過");
+            }
+        }
+    } catch (InterruptedException e) {
+        executor.shutdownNow();
+        Thread.currentThread().interrupt();
+    }
+}
+```
+
+- 最初の5秒は、受付済みのタスクが通常どおり完了するのを待つ。
+- 時間を超えたら、`shutdownNow()`がキューに残っている未開始のタスクを返し、実行中のワーカーに割り込みを試みる。
+- 割り込み後もタスクが動き続ける場合があるため、もう一度`awaitTermination()`で終了を確認する。
+- `catch`で割り込まれたのは、終了を待っていた呼び出し元のスレッド。`InterruptedException`を捕捉すると割り込み状態がクリアされるため、最後にそのスレッドの割り込み状態を復元する。
+
+### ThreadPoolExecutorがタスクを受け付ける順序
+
+プールが稼働中に`execute()`でタスクを投入したときは、次の順序で考える。
+
+1. ワーカー数が`corePoolSize`未満なら、ワーカーを生成して実行する。
+2. コア数に達していれば、まずキューへの追加を試みる。
+3. キューに入らず、ワーカー数が`maximumPoolSize`未満なら、追加のワーカーを生成して新しいタスクを実行する。
+4. キューにも入らず、ワーカーも増やせなければ、拒否ポリシーを適用する。
+
+#### 具体例で動作を追う
+
+次の設定で、各タスクが終了する前に`T1`から`T7`まで順番に投入する。
+
+```java
+ThreadPoolExecutor executor = new ThreadPoolExecutor(
+        2, 4, 30, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(2),
+        new ThreadPoolExecutor.AbortPolicy()
+);
+```
+
+| 投入するタスク | 動作 | 投入直後の状態 |
+| --- | --- | --- |
+| T1、T2 | コアワーカーを1本ずつ生成 | ワーカー2本、キュー0件 |
+| T3、T4 | キューに追加 | ワーカー2本、キュー2件 |
+| T5、T6 | キューが満杯のため、追加ワーカーで実行 | ワーカー4本、キュー2件 |
+| T7 | キューもワーカー数も上限に達しているため拒否 | `RejectedExecutionException`が発生 |
+
+ここで、T3より後に投入したT5が先に実行を開始できる。T3はキューで待つ一方、T5は新しく生成されたワーカーに直接渡されるためである。FIFOキューが保証する順序は、キューに入ったタスク同士の取り出し順である。
+
+### プールの状態をログで確認する
+
+| 確認したいこと | メソッド |
+| --- | --- |
+| 現在ワーカーが何本あるか | `getPoolSize()` |
+| 何本のワーカーがタスクを実行中か | `getActiveCount()` |
+| 何件のタスクがキューで待っているか | `getQueue().size()` |
+| これまでに何件のタスクが完了したか | `getCompletedTaskCount()` |
+
+`getActiveCount()`と`getCompletedTaskCount()`は概算値。各メソッドを呼ぶ間にも処理は進むので、ログを読むときは値の推移を見る。たとえば、実行中のワーカー数が上限に張り付き、キューの件数が増え続けるなら、その間はタスクの到着が処理に追いついていないのではなく、処理が到着に追いついていない。
+
+### 固定・キャッシュ・カスタムプールの比較
+
+| 戦略 | タスクが集中したときの動作 | 確認したい点 |
+| --- | --- | --- |
+| 固定 `newFixedThreadPool(n)` | 最大`n`本で実行し、残りは実質無制限のキューで待機する | 待機時間とキューのメモリ使用量 |
+| キャッシュ `newCachedThreadPool()` | 空きワーカーに直接引き渡し、空きがなければ新しいワーカーを生成する | 同時実行数とスレッドが消費するリソース |
+| カスタム `ThreadPoolExecutor` | コア数、キュー容量、最大数を設定し、すべての上限に達したら拒否ポリシーを適用する | 何件まで待たせるか、超過分をどう扱うか |
+
+- キャッシュプールの`SynchronousQueue`はタスクを蓄積せず、投入側からワーカーへ直接引き渡す。標準設定では60秒間使われなかったワーカーが終了する。
+- カスタムプールの`keepAliveTime`は、標準設定ではコア数を超えるワーカーのアイドル時間に適用される。上の例では、負荷が下がって余分なワーカーが30秒間待機すると、プールはコア数の2本まで縮小できる。
+- 実質無制限のキューを選ぶと、コア数に達した後もキューへの追加が成功し続ける。そのため、`maximumPoolSize`だけを大きくしても通常はワーカーが増えない。
+
+### タスクを受け付けられない場合の拒否ポリシー
+
+| ポリシー | 動作 |
+| --- | --- |
+| `AbortPolicy` | `RejectedExecutionException`を送出し、投入した側に失敗を通知する。デフォルトのポリシー。 |
+| `CallerRunsPolicy` | プールの稼働中は、`execute()`を呼んだスレッドがそのタスクを実行する。その間、呼び出し元からの次の投入が遅くなる。終了処理の開始後は破棄する。 |
+| `DiscardPolicy` | 新しく投入されたタスクを通知なしで破棄する。 |
+| `DiscardOldestPolicy` | プールの稼働中はキューの先頭を取り除き、新しいタスクの投入を再試行する。終了処理の開始後は新しいタスクを破棄する。 |
+
+前の章で学んだ`Future`とのつながりにも注意する。たとえば`submit()`したタスクが`DiscardPolicy`で破棄されると、呼び出し元には`Future`が返っても、そのタスクを実行して結果を設定するワーカーはいない。そのまま時間制限のない`get()`を呼ぶと、待ち続ける可能性がある。
+
+### 理解度確認（ノートを見ずに説明する）
+
+1. コア数2、最大数4、キュー容量2で、長いタスクを6件続けて投入した。3件目と5件目はそれぞれどこで処理を待つか、または実行を開始するか。
+2. 固定プールで処理の遅延が増え続けている。ワーカー数のほかに、どの値をログで確認するか。
+3. `shutdownNow()`が返したリストは空だった。この情報だけで、すべてのタスクが完了したと判断できるか。
+4. `CallerRunsPolicy`を使うと、タスクを投入する速度が自然に落ちるのはなぜか。
+5. `shutdown()`、`awaitTermination()`、`shutdownNow()`を使った段階的な終了処理を、ノートを閉じて実装できるか。
