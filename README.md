@@ -30,7 +30,7 @@ Javaの基礎から応用までの知識を体系的に学習し、重要な概�
 | [Java 基本](./02-java-basic/) | クラス、オブジェクト指向、継承、ポリモーフィズム、インターフェース | 完了 |
 | [Java 中級1](./03-java-intermediate1/) | Object、String、不変オブジェクト、列挙型、日時、ネストクラス、例外処理 | 完了 |
 | [Java 中級2](./04-java-intermediate2/) | ジェネリクス、List、Set、Map、Deque、比較とソート | 完了 |
-| [Java 上級1](./05-java-advanced1/) | マルチスレッド、スレッド制御、メモリ可視性、同期処理、Lock、Executor | 学習中 |
+| [Java 上級1](./05-java-advanced1/) | マルチスレッド、スレッド制御、メモリ可視性、同期処理、Lock、Executor | 完了 |
 | [Java 上級2](./06-java-advanced2/) | Javaの高度な機能について学習予定 | 未着手 |
 | [Java 上級3](./07-java-advanced3/) | Javaの高度な機能について学習予定 | 未着手 |
 
